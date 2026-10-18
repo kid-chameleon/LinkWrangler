@@ -1,7 +1,11 @@
-Version 2.22
+Version 2.23
 
-- Default mode changed to "simple" - this does not change existing configs, only affects new or reset
+- Support for WoW: Forever (Interface 16001)
 
-- Add TOC for 2.5.5
+- Close and Minimize buttons now use Blizzard's "RedButton" atlas art on Retail and WoW: Forever (Forever supplies its own version of this art); the Minimize button switches between condense and expand icons
 
-- Disable Whisper feature when secret values are detected
+- New Compare, Whisper, Relink, Dressup and Capture icons drawn on the same red button plate, in a Forever and a Retail version. Older clients keep the previous textures
+
+- Use ChatFrameUtil functions for link insertion, chat opening and whispers (replaces deprecated ChatEdit_InsertLink, ChatFrame_OpenChat, ChatFrame_SendTell)
+
+- TOC for 12.1.5, 5.5.4, 2.5.6, 1.15.9

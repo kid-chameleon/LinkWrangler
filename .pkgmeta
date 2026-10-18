@@ -3,3 +3,4 @@ manual-changelog: changes.txt
 ignore:
   - changes.txt
   - README.md
+  - Icons/Source
