@@ -66,6 +66,7 @@ LinkWranglerLocal.Default = {
 		BasicHelp = "for help: \'/lw help\'. version: %g : %s",
 		MaxWindows = "Maximum number of LinkWrangler windows reached",
 		CannotDressup = "That item cannot be equipped.",
+		DressupInCombat = "The Dressing Room cannot be opened in combat; it will open when combat ends.",
 		SavedVarsTest = "Checking saved variables.",
 		SavedVarsDefault = "Saved variables have been set to defaults.",
 		CompStats = "Stat changes when replaced by %s:",

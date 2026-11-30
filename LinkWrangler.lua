@@ -1200,6 +1200,66 @@ end
 -- local version for internal use. Export for keybind
 LinkWrangler.CloseAllWindows = LWCloseAllAction
 
+--[[
+Tooltip padding: LinkWrangler needs extra right padding so text clears the button column, but other
+code also sets padding on our tooltips. Blizzard's GameTooltip_OnTooltipCleared calls ClearPadding on
+every reload: after anyone sets padding, raise the right padding to our minimum if it is below it.
+This is idempotent (it never adds to a value that may already include ours), so it cannot grow in a
+feedback loop; a per-frame cap guards against anything else fighting it.
+TipTac recomputes padding from scratch on every resize and would always win that fight, so when TipTac
+is loaded we hand it our padding instead, through the extra-right-padding field it keeps per tooltip
+(see LWHookTipTac). TipTac's padding then already includes ours and the hook has nothing to do.
+--]]
+local function LWEnsurePadding(frame)
+	local info = LWTooltipData[frame]
+	if not info or not info.padding or info.minimized then return end
+	local right, bottom, left, top = frame:GetPadding()
+	if issecretvalue(right) then return end
+	-- allow some slack: the client may hand back padding snapped to whole pixels
+	if (right or 0) >= info.padding - 2 then return end
+
+	local now = GetTime()
+	if info.paddingTime ~= now then
+		info.paddingTime, info.paddingCount = now, 0
+	end
+	info.paddingCount = info.paddingCount + 1
+	if info.paddingCount > 10 then return end
+
+	frame:SetPadding(info.padding, bottom or 0, left, top)
+end
+
+-- TipTac's currentDisplayParams for each of our tooltips, captured from its group events
+local LWTipTacParams = {}
+
+local function LWTipTacSetPadding(frame)
+	local params = LWTipTacParams[frame]
+	local info = LWTooltipData[frame]
+	if not params or not info then return end
+	local extra = not info.minimized and info.padding or nil
+	if extra == 0 then extra = nil end
+	params.extraPaddingRightForCloseButton = extra
+	TipTac:SetPaddingToTip(frame)
+end
+
+local function LWHookTipTac()
+	local LibFroznFunctions = LibStub and LibStub("LibFroznFunctions-1.0", true)
+	if not LibFroznFunctions or type(TipTac) ~= "table" or type(TipTac.SetPaddingToTip) ~= "function" then
+		return
+	end
+	-- TipTac clears extraPaddingRightForCloseButton whenever it (re)sets or resets a tooltip's display
+	-- params; our callbacks run after TipTac's own, so put our padding back and have TipTac re-apply it
+	local function OnTipParams(callbacks, cache, tip, params)
+		if LWTooltipData[tip] then
+			LWTipTacParams[tip] = params
+			LWTipTacSetPadding(tip)
+		end
+	end
+	LibFroznFunctions:RegisterForGroupEvents("TipTac", {
+		OnTipPostSetCurrentDisplayParams = OnTipParams,
+		OnTipPostResetCurrentDisplayParams = OnTipParams,
+	}, "LinkWrangler")
+end
+
 local function LWTooltipSetItemWrapper(frame)
 	LinkWrangler.TooltipSetItem(frame)
 end
@@ -1227,6 +1287,10 @@ local function LWCreateTooltipFrame()
 	frame:RegisterForDrag("LeftButton")
 	frame:SetScale(LWSConfig.scale)
 	frame:SetClampRectInsets(-LWSSpacing.left, LWSSpacing.right, LWSSpacing.top, -LWSSpacing.bottom)
+	hooksecurefunc(frame, "SetPadding", LWEnsurePadding)
+	if frame.ClearPadding then
+		hooksecurefunc(frame, "ClearPadding", LWEnsurePadding)
+	end
 	if not LWIsNewTooltips then
 		-- scripts only exist in "old" tooltip API
 		frame:SetScript("OnTooltipSetItem", LWTooltipSetItemWrapper)
@@ -1380,7 +1444,9 @@ local function LWTooltipButtonLayout(frame, info)
 			dressupButton:Hide()
 		end
 
+		info.padding = padding
 		frame:SetPadding(padding, 0)
+		LWTipTacSetPadding(frame)
 		info.buttonHeight = height
 	end
 end
@@ -1924,8 +1990,47 @@ LWQuickActionJump.relink = function(retval, link, textlink, button, linktype)
 	end
 end
 
+--[[
+Blizzard's ShowUIPanel refuses to open UI panels from addon code during combat (it shows
+"Interface action failed because of an AddOn" and returns). Trying on an item still works if the
+dressing room frame Blizzard will use is already open, so only defer when it would need opening.
+Frame selection mirrors DressUpVisual / GetFrameAndSetBackground in DressUpFrames.lua.
+--]]
+local function LWDressUpFrameIsOpen()
+	for _, frame in ipairs({SideDressUpFrame, TransmogAndMountDressupFrame}) do
+		local parent = frame and frame.parentFrame
+		if parent and parent:IsShown() then
+			return frame:IsShown()
+		end
+	end
+	return DressUpFrame and DressUpFrame:IsShown()
+end
+
+local LWDeferredDressUpLink
+local LWDeferredDressUpFrame
+
+local function LWDressUpItemLink(link)
+	if not InCombatLockdown() or LWDressUpFrameIsOpen() then
+		return DressUpItemLink(link)
+	end
+	if not LWDeferredDressUpFrame then
+		LWDeferredDressUpFrame = CreateFrame("Frame")
+		LWDeferredDressUpFrame:SetScript("OnEvent", function(frame)
+			frame:UnregisterEvent("PLAYER_REGEN_ENABLED")
+			local deferred = LWDeferredDressUpLink
+			LWDeferredDressUpLink = nil
+			if deferred then
+				DressUpItemLink(deferred)
+			end
+		end)
+	end
+	LWDeferredDressUpLink = link
+	LWDeferredDressUpFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+	LWPrint(LWM.DressupInCombat)
+end
+
 LWQuickActionJump.dressup = function(retval, link)
-	DressUpItemLink(link)
+	LWDressUpItemLink(link)
 	retval.dropout = true
 	return
 end
@@ -2173,7 +2278,7 @@ LWButtonClickJump.Link = LWButtonClickJump.Relink
 
 -- Dress Up button
 LWButtonClickJump.Dressup = function(parent)
-	DressUpItemLink(LWTooltipData[parent].link)
+	LWDressUpItemLink(LWTooltipData[parent].link)
 end
 
 -- Minimize button
@@ -2460,6 +2565,8 @@ LinkWrangler.Startup.EventHandler1 = function(frame, event, addon)
 			TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, LWTooltipSetItemWrapper)
 			TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Spell, LWTooltipSetSpellWrapper)
 		end
+
+		LWHookTipTac()
 
 		-- switch to main event handler
 		frame:RegisterEvent("UNIT_INVENTORY_CHANGED")
