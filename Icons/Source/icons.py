@@ -1,5 +1,7 @@
 # Compose LinkWrangler button icons: Blizzard red plate + gold glyph, in Blizzard's own glyph style
-# (gold fill with vertical gradient, dark outline, soft drop shadow; darker when pressed, grey when disabled).
+# (gold fill with diagonal gradient, bright top-left edge, dark drop shadow; darker when pressed, grey
+# when disabled). Forever softens the shadow (render_glyph); Retail's 36x38 art is drawn pixel-exact
+# with no blur at all (render_glyph_crisp).
 import sys, os, math
 from PIL import Image, ImageDraw, ImageFilter, ImageChops
 S, style, outdir = sys.argv[1:4]
@@ -16,7 +18,7 @@ def exit_glyph_box():
     return tuple(box)
 INNER = exit_glyph_box()
 print(style, "glyph box", INNER)
-SHIFT = {"forever": (1, 1), "retail": (1, 1)}[style]   # pressed-state glyph offset (px)
+SHIFT = {"forever": (1, 1), "retail": (2, 2)}[style]   # pressed-state glyph offset (px), as Blizzard's pressed X
 
 def measure(name, is_gold, is_rim, fallback):
     """Body (median), highlight (bright top edge) and outline (dark rim) colours of a Blizzard glyph."""
@@ -39,10 +41,13 @@ PAL = {"up": measure("RedButton-Exit", gold, goldrim, ((236, 194, 8), (255, 255,
        "disabled": ((116, 116, 116), (130, 130, 130), (60, 60, 60))}  # Blizzard's disabled glyph is a flat grey; measuring it picks up plate pixels
 for k, v in PAL.items(): print(style, k, "body", v[0], "highlight", v[1], "outline", v[2])
 
-def glyph_mask(name, size):
-    """Return an L mask (size x size, supersampled) for the glyph, drawn in a 0..1 unit square."""
-    N = size * SS; m = Image.new("L", (N, N), 0); d = ImageDraw.Draw(m)
-    def P(x, y): return (x * N, y * N)
+def glyph_mask(name, size, ss=SS, snap=False, bold=False):
+    """Return an L mask (size x size, supersampled by ss) for the glyph, drawn in a 0..1 unit square.
+    snap puts every vertex on a whole output pixel, so straight edges come out hard. bold uses heavier
+    strokes where the normal ones are too thin to survive Retail's art being shrunk to ~62% in game
+    (Blizzard's own Retail strokes are ~5px)."""
+    N = size * ss; m = Image.new("L", (N, N), 0); d = ImageDraw.Draw(m)
+    def P(x, y): return (round(x * size) * ss, round(y * size) * ss) if snap else (x * N, y * N)
     def poly(pts): d.polygon([P(*p) for p in pts], fill=255)
     def rrect(x0, y0, x1, y1, r): d.rounded_rectangle([P(x0, y0), P(x1, y1)], radius=r * N, fill=255)
     def arrow_h(y, x0, x1, t, head, right):   # horizontal arrow, shaft thickness t, head length/half-height head
@@ -58,7 +63,10 @@ def glyph_mask(name, size):
         rrect(x0, y0, x1, y1, 0.16)
         if tail: poly([(x0 + 0.14, y1 - 0.10), (x0 + 0.38, y1 - 0.10), (x0 + 0.14, y1 + 0.22)])
     if name == "Compare":            # two opposed arrows in Blizzard's wide-head proportions, with a clear gap between them
-        m = arrow_pair(0.21, 0.02, 0.98, 0.20, 0.21, 0.30)
+        if bold:   # 5px shafts, 9px heads, on whole pixels of the 20px box
+            m = arrow_pair(0.225, 0.0, 1.0, 0.25, 0.225, 0.35)
+        else:
+            m = arrow_pair(0.21, 0.02, 0.98, 0.20, 0.21, 0.30)
     elif name == "CompareThin":      # same with a thinner shaft (too light at 24px)
         m = arrow_pair(0.26, 0.02, 0.98, 0.15, 0.235, 0.30)
     elif name == "ComparePanels":    # two windows side by side: what the button opens
@@ -113,10 +121,16 @@ def glyph_mask(name, size):
         d.rectangle([P(0.44, 0.56), P(0.56, 0.90)], fill=255)                     # nose guard (fills the slit's middle)
         d.rectangle([P(0.44, 0.68), P(0.56, 0.90)], fill=0)                       # ...and a notch below it
     elif name == "DressingRoom":     # magnifying glass: preview the item
-        d.ellipse([P(0.04, 0.04), P(0.68, 0.68)], fill=255)
-        d.ellipse([P(0.17, 0.17), P(0.55, 0.55)], fill=0)
-        d.line([P(0.60, 0.60), P(0.90, 0.90)], fill=255, width=int(0.17 * N))
-        d.ellipse([P(0.82, 0.82), P(0.98, 0.98)], fill=255)
+        if bold:   # 4px ring, 5px handle
+            d.ellipse([P(0.0, 0.0), P(0.75, 0.75)], fill=255)
+            d.ellipse([P(0.20, 0.20), P(0.55, 0.55)], fill=0)
+            d.line([P(0.62, 0.62), P(0.91, 0.91)], fill=255, width=int(0.25 * N))
+            d.ellipse([P(0.80, 0.80), P(1.0, 1.0)], fill=255)
+        else:
+            d.ellipse([P(0.04, 0.04), P(0.68, 0.68)], fill=255)
+            d.ellipse([P(0.17, 0.17), P(0.55, 0.55)], fill=0)
+            d.line([P(0.60, 0.60), P(0.90, 0.90)], fill=255, width=int(0.17 * N))
+            d.ellipse([P(0.82, 0.82), P(0.98, 0.98)], fill=255)
     elif name == "HelmetPixel":      # Blizzard's lootroll-icon-transmog silhouette, upscaled (too blobby at 24px)
         src = Image.open(f"{S}/dl/tm/lootroll-icon-transmog.png").convert("RGBA"); sp = src.load()
         sw, shh = src.size
@@ -180,8 +194,51 @@ def render_glyph(name, box, state):
     layer = layer.resize((size, size), Image.LANCZOS)
     return layer, (x0 + (x1 - x0 - size) // 2, y0 + (y1 - y0 - size) // 2)
 
+# Retail, read off Blizzard's RedButton-Exit: nothing is blurred. Gold body with a diagonal gradient,
+# a 1px pale edge top-left, a 1px dark-orange edge bottom-right, and a hard 1px near-black shadow
+# down-right that darkens the face for 1px more. The art is only 36x38, so any softening shows in game:
+# shapes are snapped to whole texture pixels and every effect is a whole-pixel offset.
+CRISP = {
+    "up":       {"tl": (255, 217, 17), "br": (198, 142, 1), "edge": (255, 250, 45), "rim": (128, 92, 2), "shadow": (40, 4, 4)},
+    "pressed":  {"tl": (127, 108, 8),  "br": (99, 71, 0),   "edge": (127, 124, 24), "rim": (54, 38, 0), "shadow": (5, 1, 1)},
+    "disabled": {"tl": (72, 72, 72),   "br": (50, 50, 50),  "edge": (84, 84, 84),   "rim": (36, 36, 36), "shadow": (13, 13, 13)},
+}
+CRISP_SS = 16  # Pillow fills a polygon's far edge too, which spills 1/16 px at this supersample; cut below
+
+def shift(m, dx, dy):
+    """Move an image by whole pixels, without wrapping round."""
+    out = Image.new(m.mode, m.size, 0); out.paste(m, (dx, dy)); return out
+
+def render_glyph_crisp(name, box, state, canvas, offset):
+    x0, y0, x1, y1 = box; size = min(x1 - x0, y1 - y0)
+    m = glyph_mask(name, size, ss=CRISP_SS, snap=True, bold=True).resize((size, size), Image.BOX)  # coverage per pixel
+    m = m.point(lambda v: 0 if v < 24 else 255 if v > 231 else v)
+    gx, gy = x0 + (x1 - x0 - size) // 2 + offset[0], y0 + (y1 - y0 - size) // 2 + offset[1]
+    M = Image.new("L", canvas, 0); M.paste(m, (gx, gy))
+    c = CRISP[state]
+    def solid(col, alpha, pct):
+        im = Image.new("RGBA", canvas, col + (0,)); im.putalpha(alpha.point(lambda v: v * pct // 100)); return im
+    layer = Image.new("RGBA", canvas, (0, 0, 0, 0))
+    s1 = ImageChops.subtract(shift(M, 1, 1), M)                               # hard shadow
+    s2 = ImageChops.subtract(ImageChops.subtract(shift(M, 2, 2), M), s1)      # face darkened beyond it
+    layer.alpha_composite(solid((0, 0, 0), s2, 35))
+    layer.alpha_composite(solid(c["shadow"], s1, 95))
+    grad = Image.new("RGBA", canvas); gp = grad.load()
+    for y in range(canvas[1]):
+        for x in range(canvas[0]):
+            t = min(1.0, max(0.0, ((x - gx) + (y - gy)) / (2.0 * (size - 1))))
+            gp[x, y] = tuple(round(c["tl"][i] * (1 - t) + c["br"][i] * t) for i in range(3)) + (255,)
+    grad.putalpha(M); layer.alpha_composite(grad)
+    layer.alpha_composite(solid(c["rim"], ImageChops.subtract(M, shift(M, -1, -1)), 85))   # bottom-right edge
+    layer.alpha_composite(solid(c["edge"], ImageChops.subtract(M, shift(M, 1, 1)), 90))    # top-left edge
+    return layer
+
 def compose(name, state):
     plate = Image.open(f"{D}/plate_{ {'up':'up','pressed':'pressed','disabled':'disabled'}[state] }.png").convert("RGBA")
+    if style == "retail":
+        out = plate.copy()
+        out.alpha_composite(render_glyph_crisp(name, INNER, state, plate.size, SHIFT if state == "pressed" else (0, 0)))
+        return out
     g, pos = render_glyph(name, INNER, state)
     if state == "pressed": pos = (pos[0] + SHIFT[0], pos[1] + SHIFT[1])
     out = plate.copy(); out.alpha_composite(g, pos); return out

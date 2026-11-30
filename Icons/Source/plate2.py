@@ -1,10 +1,13 @@
-# Glyph-free plates: per-pixel median of four Blizzard buttons, then smooth the inner face
-# (where glyphs live) so residual glyph outlines vanish. Bevel/border pixels are kept verbatim.
+# Glyph-free plates built from four Blizzard buttons.
+# Forever: per-pixel median, then smooth the inner face (where glyphs live) so residual glyph
+# outlines vanish. Bevel/border pixels are kept verbatim.
+# Retail: the 36x38 art is too small for any smoothing to go unnoticed in game, so each pixel is
+# taken only from the buttons whose glyph does not cover it (see retail_plates).
 import sys
-from PIL import Image, ImageFilter, ImageDraw
+from PIL import Image, ImageFilter, ImageDraw, ImageChops
 S, style = sys.argv[1:3]
 D = f"{S}/dl/{style}"
-INNER = {"forever": ((12, 12, 52, 52), 7), "retail": ((4, 3, 32, 32), 11)}[style]  # box, corner radius
+INNER = {"forever": ((12, 12, 52, 52), 7)}.get(style)  # box, corner radius (Forever smoothing only)
 sets = {
  "up":       ["RedButton-Exit", "RedButton-Condense", "RedButton-Expand", "RedButton-MiniCondense"],
  "pressed":  ["RedButton-exit-pressed", "RedButton-Condense-Pressed", "RedButton-Expand-Pressed", "RedButton-MiniCondense-pressed"],
@@ -73,8 +76,95 @@ def smooth_inner(im):
     mask_soft = mask.filter(ImageFilter.GaussianBlur(1.0))
     inner = src.filter(ImageFilter.GaussianBlur(0.9))
     return Image.composite(inner, im, mask_soft)
-for k, names in sets.items():
-    p = smooth_inner(median_composite(names)); p.save(f"{D}/plate_{k}.png")
+
+def shift(m, dx, dy):
+    """Move an image by whole pixels, without wrapping round."""
+    out = Image.new(m.mode, m.size, 0); out.paste(m, (dx, dy)); return out
+RETAIL_FACE = (5, 5, 31, 31)  # the red face plus the black rim right and below, where pressed glyphs (2px lower) cast shadow
+def in_face(x, y):
+    return RETAIL_FACE[0] <= x <= RETAIL_FACE[2] and RETAIL_FACE[1] <= y <= RETAIL_FACE[3]
+def glyph_cover(im):
+    """Where a Blizzard glyph is: its gold (also the pressed button's dark gold), plus its 2px drop
+    shadow down-right, grown 1px all round for the anti-aliased edge. Limited to the face, so the
+    rim and bevel always come straight from Blizzard's buttons."""
+    w, h = im.size; px = im.load()
+    m = Image.new("L", (w, h), 0); mp = m.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a and g - b > 30 and g > 30: mp[x, y] = 255
+    grown = m
+    for d in range(1, 3): grown = ImageChops.lighter(grown, shift(m, d, d))
+    return clip_face(grown.filter(ImageFilter.MaxFilter(3)))
+def clip_face(m):
+    face = Image.new("L", m.size, 0); ImageDraw.Draw(face).rectangle(RETAIL_FACE, fill=255)
+    return ImageChops.multiply(m, face)
+def clean_composite(names, covers):
+    """Each pixel is the median of the buttons whose glyph doesn't cover it. MiniCondense's glyph sits
+    low, so it supplies the centre the other three cover. The band low on the face that every glyph
+    covers is interpolated (see fill_holes). Everything else, bevel included, is Blizzard's own pixel."""
+    ims = [Image.open(f"{D}/{n}.png").convert("RGBA") for n in names]
+    w, h = ims[0].size; px = [im.load() for im in ims]; cv = [c.load() for c in covers]
+    out = Image.new("RGBA", (w, h)); o = out.load(); holes = set()
+    for y in range(h):
+        for x in range(w):
+            vals = [p[x, y] for p, c in zip(px, cv) if not c[x, y]]
+            if not vals: holes.add((x, y)); continue
+            mid = []
+            for c in range(4):
+                s = sorted(v[c] for v in vals); n = len(s)
+                mid.append(s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2] + 1) // 2)
+            o[x, y] = tuple(mid)
+    print(f"  {len(holes)} pixel(s) covered by every glyph, interpolated")
+    fill_holes(o, holes)
+    return out
+def fill_holes(o, holes):
+    """The face is a smooth gradient, so a hole pixel is the blend of a linear interpolation along its
+    row and one along its column, each between the nearest clean face pixels, the shorter span
+    weighted more."""
+    def span(x, y, dx, dy):
+        a = b = None
+        for s, step in ((-1, "a"), (1, "b")):
+            px_, py_ = x, y
+            while True:
+                px_ += dx * s; py_ += dy * s
+                if not in_face(px_, py_): break
+                if (px_, py_) not in holes:
+                    if step == "a": a = (px_, py_)
+                    else: b = (px_, py_)
+                    break
+        if not (a and b): return None
+        t = (abs(x - a[0]) + abs(y - a[1])) / (abs(b[0] - a[0]) + abs(b[1] - a[1]))
+        return tuple(o[a][c] * (1 - t) + o[b][c] * t for c in range(4)), abs(b[0] - a[0]) + abs(b[1] - a[1])
+    clean = [(x, y) for y in range(RETAIL_FACE[1], RETAIL_FACE[3] + 1) for x in range(RETAIL_FACE[0], RETAIL_FACE[2] + 1) if (x, y) not in holes]
+    filled = {}
+    for x, y in holes:
+        found = [r for r in (span(x, y, 1, 0), span(x, y, 0, 1)) if r]
+        if not found:  # hole runs to the face edge in both directions: nearest clean pixel
+            nx, ny = min(clean, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2)
+            found = [(o[nx, ny], 1)]
+        wsum = sum(1 / n for _, n in found)
+        filled[(x, y)] = tuple(round(sum(v[c] / n for v, n in found) / wsum) for c in range(4))
+    for k, v in filled.items(): o[k] = v
+    # neighbouring columns interpolate between different end pixels, which leaves faint streaks:
+    # soften them with a few 3x3 means over the interpolated pixels only
+    for _ in range(3):
+        smooth = {}
+        for x, y in holes:
+            nb = [o[x + dx, y + dy] for dx in (-1, 0, 1) for dy in (-1, 0, 1) if in_face(x + dx, y + dy)]
+            smooth[(x, y)] = tuple(round(sum(v[c] for v in nb) / len(nb)) for c in range(4))
+        for k, v in smooth.items(): o[k] = v
+def retail_plates():
+    up = [glyph_cover(Image.open(f"{D}/{n}.png").convert("RGBA")) for n in sets["up"]]
+    # pressed glyphs sit 2px down-right of the up ones; take both the detected gold and the moved up cover
+    pressed = [ImageChops.lighter(glyph_cover(Image.open(f"{D}/{n}.png").convert("RGBA")), shift(u, 2, 2))
+               for n, u in zip(sets["pressed"], up)]
+    # disabled glyphs are grey, so colour can't find them: they sit where the up ones do
+    disabled = [clip_face(u.filter(ImageFilter.MaxFilter(3))) for u in up]
+    return {k: clean_composite(sets[k], cov) for k, cov in (("up", up), ("pressed", pressed), ("disabled", disabled))}
+
+plates = retail_plates() if style == "retail" else {k: smooth_inner(median_composite(names)) for k, names in sets.items()}
+for k, p in plates.items(): p.save(f"{D}/plate_{k}.png")
 w, h = p.size
 prev = Image.new("RGBA", ((w*3+8)*5, h*3+8), (40,40,40,255))
 for i, im in enumerate([Image.open(f"{D}/RedButton-Exit.png").convert("RGBA"), Image.open(f"{D}/plate_up.png"), Image.open(f"{D}/plate_pressed.png"), Image.open(f"{D}/plate_disabled.png"), Image.open(f"{D}/RedButton-Exit-Disabled.png").convert("RGBA")]):
